@@ -81,3 +81,145 @@ def setup_repo(username, repo_name, path):
 
 
 
+def git_init(username, repo_name, path):
+    import subprocess
+
+    run_command("git init", cwd=path)
+    run_command("git branch -M main", cwd=path)
+
+    remote_check = subprocess.run(["git", "remote"], capture_output=True, text=True, cwd=path)
+    if "origin" not in remote_check.stdout:
+        run_command(f"git remote add origin https://github.com/{username}/{repo_name}.git", cwd=path)
+    else:
+        print("Remote 'origin' already exists. Skipping...")
+
+    # Ensure .env is in .gitignore
+    gitignore_path = os.path.join(path, ".gitignore")
+    if not os.path.exists(gitignore_path) or ".env" not in open(gitignore_path).read():
+        with open(gitignore_path, "a") as f:
+            f.write("\n.env\n")
+        run_command("git add .gitignore", cwd=path)
+
+    # Add and commit changes if necessary
+    status_output = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, cwd=path)
+    if status_output.stdout.strip():
+        run_command("git add .", cwd=path)
+        run_command("git commit -m 'Initial commit'", cwd=path)
+    else:
+        print("No changes to commit. Skipping commit step.")
+
+    # Push main branch
+    run_command("git push -u origin main", cwd=path)
+
+    # Create & push gh-pages branch
+    run_command("git checkout --orphan gh-pages", cwd=path)
+    run_command("git commit --allow-empty -m 'Initial commit for GitHub Pages'", cwd=path)
+    run_command("git push -u origin gh-pages", cwd=path)
+
+
+
+def push_changes(commit_message="Update changes", path="."):
+    import subprocess
+    try:
+        # Ensure we are on the main branch
+        branch_output = subprocess.run(
+            ["git", "branch", "--show-current"],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=path
+        )
+        current_branch = branch_output.stdout.strip()
+        
+        if current_branch != "main":
+            print(f" Current branch is {current_branch}, switching to main...")
+            run_command("git checkout main", cwd=path)
+        
+        # Check if there are any changes to commit
+        status_output = subprocess.run(
+            ["git", "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=path
+        )
+
+        if not status_output.stdout.strip():
+            print(" No changes to commit.")
+            return
+
+        # Add all changes
+        run_command("git add .", cwd=path)
+        print(" Changes staged for commit")
+
+        # Commit changes
+        run_command(f"git commit -m '{commit_message}'", cwd=path)
+        print(f" Changes committed with message: {commit_message}")
+
+        # Push to GitHub
+        run_command("git push origin main", cwd=path)
+        print(" Changes successfully pushed to GitHub!")
+    
+    except subprocess.CalledProcessError as e:
+        print(f" Error occurred: {e}")
+        print("Command output:", e.output if hasattr(e, 'output') else "No output available")
+
+
+
+def deploy_project(path, username, repo_name):
+    yml_path = os.path.join(path, '.github', 'workflows', 'deploy.yml')
+    directory = os.path.dirname(yml_path)  
+    if not os.path.exists(directory):
+        os.makedirs(directory, exist_ok=True)
+    
+    with open(yml_path, 'w', encoding='utf-8') as f:
+        content = open('deploy.yml', 'r')
+        f.write(content.read())
+        content.close()
+
+    print(f"Deploy yml created at: {yml_path}")
+
+    add_homepage_to_package_json(os.path.join(path, 'package.json'), f"https://{username}.github.io/{repo_name}")
+    print("Homepage added to package.json")
+
+    setup_repo(username, repo_name, path)
+    print("Repository setup complete")
+
+    enable_workflow_permissions(username, repo_name)
+    print("Workflow permissions enabled")
+
+    git_init(username, repo_name, path)
+    print("Git initialized")
+
+    # Wait a bit before configuring Pages
+    import time
+    time.sleep(5)  # Give GitHub some time to process the gh-pages branch
+
+    # Updated Pages configuration
+    pages_url = f"{GITHUB_API_URL}/repos/{username}/{repo_name}/pages"
+    pages_payload = {
+        "source": {
+            "branch": "gh-pages",
+            "path": "/"
+        }
+    }
+    
+    # First, check if Pages is already configured
+    check_response = requests.get(pages_url, headers=HEADERS)
+    
+    if check_response.status_code == 404:
+        # If Pages isn't configured, use POST to create
+        response = requests.post(pages_url, headers=HEADERS, json=pages_payload)
+    else:
+        # If Pages is already configured, use PUT to update
+        response = requests.put(pages_url, headers=HEADERS, json=pages_payload)
+
+    if response.status_code in [200, 201, 202]:
+        print("GitHub Pages configured to deploy from gh-pages branch")
+    else:
+        print(f"Failed to configure GitHub Pages: {response.text}")
+
+    deployment_url = f"https://{username}.github.io/{repo_name}"
+    print(f"Repository '{repo_name}' created and deployed at: {deployment_url}")
+
+    return deployment_url
